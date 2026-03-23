@@ -1,0 +1,22 @@
+customCommands:
+  - key: "C"
+    command: "cz commit"
+    context: "files"
+    loadingText: "opening commitizen commit tool"
+    output: terminal
+  - key: "c"
+    context: "files"
+    output: terminal
+    prompts:
+      - type: menu
+        key: Action
+        title: "Create commit"
+        options:
+          - name: "Write manually"
+            value: "manual"
+          - name: "Generate with AI"
+            value: "ai"
+    command: 'python3 "${XDG_CONFIG_HOME:-$HOME/.config}/lazygit/ai-commit.py" "{{.Form.Action}}" "claude, codex"'
+
+git:
+  overrideGpg: true
