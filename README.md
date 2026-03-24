@@ -32,6 +32,7 @@ python3 "${XDG_CONFIG_HOME:-$HOME/.config}/lazygit/ai-commit.py" "{{.Form.Action
 - asks an AI provider to generate a Conventional Commits message
 - falls back through providers in order until one succeeds
 - opens `git commit` with the generated message prefilled so it can still be edited
+- truncates oversized staged patches (with summary) to avoid AI provider max-input errors
 
 Supported providers in the current implementation:
 
@@ -42,6 +43,12 @@ Provider order can be passed as the third CLI argument or through:
 
 ```sh
 AI_COMMIT_PROVIDERS="claude,codex"
+```
+
+Optional size override for AI input payload:
+
+```sh
+AI_COMMIT_MAX_INPUT_CHARS="850000"
 ```
 
 ## Notes

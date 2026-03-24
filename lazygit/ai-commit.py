@@ -21,6 +21,7 @@ PROMPT = (
 )
 
 DEFAULT_PROVIDERS = ["claude", "codex"]
+DEFAULT_MAX_AI_INPUT_CHARS = 850_000
 
 
 class Spinner:
@@ -77,6 +78,68 @@ def has_staged_changes() -> bool:
 def normalize_provider_list(raw: str) -> list[str]:
     providers = [item.strip().lower() for item in raw.split(",") if item.strip()]
     return providers or DEFAULT_PROVIDERS
+
+
+def get_max_ai_input_chars() -> int:
+    raw_value = os.environ.get("AI_COMMIT_MAX_INPUT_CHARS", str(DEFAULT_MAX_AI_INPUT_CHARS)).strip()
+    try:
+        parsed_value = int(raw_value)
+    except ValueError:
+        return DEFAULT_MAX_AI_INPUT_CHARS
+    return max(10_000, parsed_value)
+
+
+def get_staged_change_summary() -> str:
+    sections: list[str] = []
+
+    name_status = run_command(["git", "diff", "--staged", "--name-status"])
+    if name_status.returncode == 0 and name_status.stdout.strip():
+        sections.append("Files changed (name-status):\n" + name_status.stdout.strip())
+
+    stat = run_command(["git", "diff", "--staged", "--stat"])
+    if stat.returncode == 0 and stat.stdout.strip():
+        sections.append("Diff stat:\n" + stat.stdout.strip())
+
+    shortstat = run_command(["git", "diff", "--staged", "--shortstat"])
+    if shortstat.returncode == 0 and shortstat.stdout.strip():
+        sections.append("Short stat:\n" + shortstat.stdout.strip())
+
+    if not sections:
+        return ""
+
+    return "\n\n".join(sections)
+
+
+def prepare_diff_for_ai(diff_text: str, max_chars: int) -> tuple[str, bool]:
+    if len(diff_text) <= max_chars:
+        return diff_text, False
+
+    summary = get_staged_change_summary()
+    summary_block = ""
+    if summary:
+        summary_block = f"Staged changes summary:\n{summary}\n\n"
+
+    notice = (
+        f"[ai-commit] Full staged patch exceeded AI input budget ({len(diff_text):,} chars > {max_chars:,} chars).\n"
+        "[ai-commit] Sending summary + patch excerpt to avoid provider failure.\n\n"
+    )
+
+    base_text = summary_block + notice + "Patch excerpt:\n"
+    budget_for_patch = max_chars - len(base_text)
+
+    if budget_for_patch <= 0:
+        return (summary_block + notice).strip(), True
+
+    patch_excerpt = diff_text[:budget_for_patch]
+    last_newline = patch_excerpt.rfind("\n")
+    if last_newline > 0:
+        patch_excerpt = patch_excerpt[:last_newline]
+
+    prepared = base_text + patch_excerpt
+    if len(prepared) > max_chars:
+        prepared = prepared[:max_chars]
+
+    return prepared, True
 
 
 def run_prompt_arg_provider(provider: str, diff_text: str):
@@ -246,6 +309,14 @@ def main() -> int:
             print(diff_result.stderr.strip(), file=sys.stderr)
         return 1
 
+    max_input_chars = get_max_ai_input_chars()
+    prepared_diff, was_truncated = prepare_diff_for_ai(diff_result.stdout, max_input_chars)
+    if was_truncated:
+        print(
+            f"[ai-commit] Staged diff was truncated to {len(prepared_diff):,} chars for AI providers.",
+            file=sys.stderr,
+        )
+
     spinner = Spinner("Preparing AI commit message...")
 
     def stop_spinner_and_exit(signum, _frame):
@@ -257,7 +328,7 @@ def main() -> int:
 
     spinner.start()
     try:
-        message = generate_with_provider_chain(diff_result.stdout, spinner, providers)
+        message = generate_with_provider_chain(prepared_diff, spinner, providers)
     except Exception as exc:
         spinner.stop()
         print(f"[ai-commit] {exc}", file=sys.stderr)
